@@ -137,6 +137,7 @@ these numbers, moving them again becomes a breaking change for that data.
 | `trc::MetricType::XapsSuccess` | `crates/trc/src/event/enums.rs`, `enums_impl.rs` | **60300** | Separate ID space from `EventType` (`MetricType` has no `COUNT` constant sizing an array — it's matched by value, not indexed — so no size bump needed). Backs the "Push Notifications Sent" dashboard cards (Overview and Delivery); `event_id()` points it at `EventType::Xaps(XapsEvent::Success)` (60200) so it counts the same underlying event. |
 | `trc::MetricType::XapsDeviceCount` | `crates/trc/src/event/enums.rs`, `enums_impl.rs` | **60301** | A live gauge, not a counter -- no `event_id()` mapping, backed by its own `AtomicGauge` in `crates/trc/src/ipc/metrics.rs` and refreshed by `Server::total_xaps_devices()` (`crates/email/src/push/xaps.rs`, an extension trait since `common`, which owns `Server`, doesn't depend on `email`). Backs the "Registered Devices" card on the Overview dashboard. |
 | `PrincipalField::XapsRegistrations` | `crates/types/src/field.rs` | **200** | `PrincipalField` is `#[repr(u8)]` (max 255), so there is no 60000-style headroom like the blocks above; the fork instead reserves the high block **200–254**, clear of upstream's own packed range (upstream's `ARCHIVE_FIELD` is `50`, and upstream's sequential principal fields sit at 44–49). The previous id was `46`: it fell inside that packed 44–49 range and was upstream's recycled `EncryptionKeys` principal field id (removed upstream commit `d15efc6f`, Mar 2026) — a silent `rkyv` type-confusion risk (see `crates/store/src/write/serialize.rs`'s `rkyv::access_unchecked`) both on upstream merges and on databases upgraded from pre-2026 Stalwart that may still hold `EncryptionKeys` blobs at that key. Fork deployments that registered devices while the id was 46 lose those registrations on upgrade; devices simply re-register automatically on their next IMAP connect, which is acceptable pre-stable-release. |
+| `KV_RATE_LIMIT_XAPS` (KV key prefix) | `crates/common/src/lib.rs` | **200** | `u8` prefix, so it uses the same 200–254 fork block as `PrincipalField`. Upstream's sequential `KV_*` ids took 20 (v1.1.1) and 21 (v1.2.0) after the fork had used them. Only transient test-push rate-limit state lives here, so moving it again is cheap, but keep it in the fork block. |
 
 `Permission`, `Property`, `ObjectType`, and `trc::EventType` are all `#[repr(u16)]` (max value 65535), so
 none of these blocks are close to overflowing, and there's room for another such block if a future
@@ -153,6 +154,13 @@ name. Following the same pattern already used for `enable`/`teamId`/`sandbox`/`d
 `Xaps::patch_property`; the dedicated `XapsKeyId = 60102` variant stays reserved (mapped to
 `xapsKeyId` in the reverse map) but is unused, so the user-facing config field name `keyId` did
 not have to change.
+
+Upstream v1.2 then added an enterprise-only plain `topic` property (ntfy alert channels). The
+enterprise `parse()` map resolves `"topic"` to upstream's `Property::Topic`, and
+`Xaps::patch_property` accepts it under `#[cfg(feature = "enterprise")]`. The non-enterprise map
+still resolves `"topic"` to `Property::XapsTopic`, which also remains the key used when
+serializing. After each merge, check both `parse()` maps in `properties_impl.rs` for duplicate
+byte-string keys: a duplicate is only an unreachable-pattern warning, not a compile error.
 
 ### Why the ranges differ in size
 

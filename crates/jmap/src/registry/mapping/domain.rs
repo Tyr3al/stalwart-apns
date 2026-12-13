@@ -28,28 +28,12 @@ use utils::outbound::{OutboundError, OutboundPolicy};
 const MAX_HOSTNAME_LEN: usize = 253;
 const MAX_LABEL_LEN: usize = 63;
 
-#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
 pub(crate) async fn validate_domain(
     set: &RegistrySetResponse<'_>,
     domain: &mut Domain,
     old_domain: Option<&Domain>,
-    outbound_policy: OutboundPolicy,
     tasks: &mut Vec<Task>,
 ) -> ValidationResult {
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    if let Some(logo) = &domain.logo
-        && old_domain.is_none_or(|old| old.logo.as_ref() != Some(logo))
-        && let Err(err) = common::enterprise::logo::LogoSource::parse(logo, outbound_policy)
-    {
-        return Ok(Err(SetError::invalid_properties()
-            .with_property(Property::Logo)
-            .with_description(err.as_str())));
-    }
-    // SPDX-SnippetEnd
-
     let response = ObjectResponse::default();
 
     // Validate DKIM selector template
@@ -159,10 +143,38 @@ pub(crate) async fn validate_domain(
         }));
         on_success_renew_certificate
     } else {
+        let mut update_records = Vec::new();
         if will_schedule_dkim {
+            update_records.push(DnsRecordType::Dkim);
+        }
+        if domain.dns_management.publishes(DnsRecordType::Dkim2Policy)
+            && old_domain.is_some_and(|old| {
+                old.dns_management.allows_subdomain_signing()
+                    != domain.dns_management.allows_subdomain_signing()
+                    || !old.dns_management.publishes(DnsRecordType::Dkim2Policy)
+            })
+        {
+            update_records.push(DnsRecordType::Dkim2Policy);
+        }
+        if let DnsManagement::Automatic(new) = &domain.dns_management
+            && let Some(previous) = old_domain
+            && let DnsManagement::Automatic(old) = &previous.dns_management
+        {
+            let target_changed = new.dns_server_id != old.dns_server_id
+                || new.origin.as_deref().unwrap_or(&domain.name)
+                    != old.origin.as_deref().unwrap_or(&previous.name);
+            for &record in new.publish_records.iter() {
+                if (target_changed || !old.publish_records.contains(&record))
+                    && !update_records.contains(&record)
+                {
+                    update_records.push(record);
+                }
+            }
+        }
+        if !update_records.is_empty() {
             tasks.push(Task::DnsManagement(TaskDnsManagement {
                 domain_id: Id::default(),
-                update_records: Map::new(vec![DnsRecordType::Dkim]),
+                update_records: Map::new(update_records),
                 on_success_renew_certificate: false,
                 status: TaskStatus::now(),
             }));

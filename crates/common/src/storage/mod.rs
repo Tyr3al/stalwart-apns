@@ -158,12 +158,4 @@ impl Server {
             .caused_by(trc::location!())
             .map(|_| (pending, due))
     }
-
-    #[cfg(not(feature = "enterprise"))]
-    pub async fn logo_resource(
-        &self,
-        _: &str,
-    ) -> trc::Result<Option<crate::manager::application::Resource<bytes::Bytes>>> {
-        Ok(None)
-    }
 }

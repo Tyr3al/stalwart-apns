@@ -9,6 +9,7 @@
 use crate::auth::{AccessTokenInner, EmailAddress, TokenScope};
 #[cfg(feature = "xaps")]
 use crate::config::mailstore::xaps::XapsConfig;
+use crate::brand::BrandCache;
 use crate::manager::application::WebApplications;
 use crate::network::asn::AsnGeoLookupData;
 use crate::network::memory::MemoryBudget;
@@ -38,6 +39,11 @@ use crate::{
     ipc::TrainTaskController,
     network::security::BlockedIps,
     storage::metadata::MetadataViewerCache,
+};
+#[cfg(feature = "exchange")]
+use crate::{
+    cache::{exchange::ExchangeAccountCache, exchange_sessions::ExchangeSessions},
+    config::exchange::ExchangeConfig,
 };
 use ahash::AHashMap;
 use arc_swap::ArcSwap;
@@ -78,16 +84,8 @@ use utils::{
     snowflake::SnowflakeIdGenerator,
 };
 
-// SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-// SPDX-License-Identifier: LicenseRef-SEL
-#[cfg(feature = "enterprise")]
-use bytes::Bytes;
-#[cfg(feature = "enterprise")]
-use manager::application::Resource;
-// SPDX-SnippetEnd
-
 pub mod auth;
+pub mod brand;
 pub mod cache;
 pub mod config;
 pub mod expr;
@@ -168,9 +166,21 @@ pub const KV_LOCK_SEARCH_INDEX: u8 = 17;
 pub const KV_OAUTH_CIMD: u8 = 18;
 pub const KV_RATE_LIMIT_CIMD: u8 = 19;
 pub const KV_KEY_LOOKUP: u8 = 20;
-// NOTE(xaps-fork): upstream claimed 20 for KV_KEY_LOOKUP; XAPS rate-limit state is transient,
-// so move the fork's rate-limit key prefix to the next free id.
-pub const KV_RATE_LIMIT_XAPS: u8 = 21;
+pub const KV_LOCK_RESOURCE_BOOKING: u8 = 21;
+#[cfg(feature = "exchange")]
+pub const KV_EXCHANGE_SESSION: u8 = 23;
+#[cfg(feature = "exchange")]
+pub const KV_LOCK_EXCHANGE_SESSION: u8 = 24;
+#[cfg(feature = "exchange")]
+pub const KV_EXCHANGE_SUBMIT: u8 = 25;
+#[cfg(feature = "exchange")]
+pub const KV_LOCK_EXCHANGE_SUBMIT: u8 = 26;
+pub const KV_LOCK_CONFIG_MIGRATION: u8 = 27;
+pub const KV_RATE_LIMIT_GATEWAY: u8 = 28;
+// NOTE(xaps-fork): fork-reserved KV prefix block 200-254, clear of upstream's sequential ids
+// (upstream reclaimed both 20 and 21, which this key previously used). Only transient XAPS
+// test-push rate-limit state lives under this prefix, so moving it loses nothing.
+pub const KV_RATE_LIMIT_XAPS: u8 = 200;
 
 #[derive(Clone)]
 pub struct Server {
@@ -205,25 +215,14 @@ pub struct Data {
     pub queue_status: AtomicBool,
 
     pub applications: WebApplications,
-    pub logos: Mutex<AHashMap<Box<str>, LogoCache>>,
+    pub brands: Mutex<BrandCache>,
 
     pub smtp_connectors: TlsConnectors,
     pub memory_budget: MemoryBudget,
+    #[cfg(feature = "exchange")]
+    pub exchange_sessions: ExchangeSessions,
 
     pub harvest_tasks: Arc<Semaphore>,
-}
-
-#[derive(Clone)]
-pub struct LogoCache {
-    domain_id: u32,
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    tenant_id: Option<u32>,
-    #[cfg(feature = "enterprise")]
-    data: Option<Resource<Bytes>>,
-    // SPDX-SnippetEnd
 }
 
 pub struct Caches {
@@ -242,6 +241,8 @@ pub struct Caches {
     pub events: Cache<u32, Arc<GroupwareResources>, SwapEviction>,
     pub scheduling: Cache<u32, Arc<GroupwareResources>, SwapEviction>,
     pub metadata_viewers: MetadataViewerCache,
+    #[cfg(feature = "exchange")]
+    pub exchange: Cache<u32, Arc<ExchangeAccountCache>>,
 
     pub emails: Cache<EmailAddress, EmailCache>,
     pub emails_negative: CacheWithTtl<EmailAddress, ()>,
@@ -647,6 +648,8 @@ pub struct Core {
     pub smtp: SmtpConfig,
     pub spam: SpamFilterConfig,
     pub groupware: GroupwareConfig,
+    #[cfg(feature = "exchange")]
+    pub exchange: ExchangeConfig,
     pub metadata: MetadataConfig,
     pub metrics: Metrics,
     pub blob: BlobConfig,

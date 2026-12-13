@@ -34,9 +34,21 @@ use store::write::now;
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
-use store::write::SearchIndex;
+use common::enterprise::alerts::AlertTracker;
+#[cfg(feature = "enterprise")]
+use store::{BlobStore, write::SearchIndex};
 // SPDX-SnippetEnd
 use trc::{ClusterEvent, Collector, MetricType, TaskManagerEvent, TelemetryEvent};
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+enum AlertRun {
+    Idle(AlertTracker),
+    Running(tokio::task::JoinHandle<AlertTracker>),
+}
+// SPDX-SnippetEnd
 
 #[derive(PartialEq, Eq)]
 struct Action {
@@ -49,6 +61,7 @@ enum Event {
     PurgeAccount,
     PurgeDataStore,
     PurgeBlobStore,
+    Backup,
     OtelMetrics,
     CalculateMetrics,
     TrainSpamClassifier,
@@ -63,6 +76,8 @@ enum Event {
     AlertMetrics,
     #[cfg(feature = "enterprise")]
     RenewLicense,
+    #[cfg(feature = "enterprise")]
+    RepairBlobMirror,
     // SPDX-SnippetEnd
 }
 
@@ -100,6 +115,10 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
             queue.schedule(
                 Instant::now() + server.core.email.blob_purge_frequency.time_to_next(),
                 Event::PurgeBlobStore,
+            );
+            queue.schedule(
+                Instant::now() + server.core.email.backup_frequency.time_to_next(),
+                Event::Backup,
             );
 
             // Node ID lease renewal
@@ -181,6 +200,12 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                 );
 
                 queue.schedule(Instant::now() + METRIC_ALERTS_INTERVAL, Event::AlertMetrics);
+                if let BlobStore::Mirrored(mirror) = server.blob_store() {
+                    queue.schedule(
+                        Instant::now() + mirror.repair_interval(),
+                        Event::RepairBlobMirror,
+                    );
+                }
             }
 
             // SPDX-SnippetEnd
@@ -197,6 +222,8 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
         let mut next_metric_update = Instant::now();
         #[cfg(feature = "enterprise")]
         let mut license_retry = LICENSE_RETRY_MIN;
+        #[cfg(feature = "enterprise")]
+        let mut alert_run = AlertRun::Idle(AlertTracker::default());
 
         loop {
             tokio::time::sleep(queue.wake_up_time()).await;
@@ -260,6 +287,28 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
 
                             tasks.push(Task::StoreMaintenance(TaskStoreMaintenance {
                                 maintenance_type: TaskStoreMaintenanceType::PurgeBlob,
+                                status: TaskStatus::now(),
+                                shard_index: None,
+                            }));
+                        }
+                    }
+                    Event::Backup => {
+                        queue.schedule(
+                            Instant::now() + server.core.email.backup_frequency.time_to_next(),
+                            Event::Backup,
+                        );
+
+                        if let Some(tasks) = tasks.as_mut()
+                            && server.core.email.backup_enabled
+                            && server.store().supports_backup()
+                        {
+                            trc::event!(
+                                TaskManager(TaskManagerEvent::TaskQueued),
+                                Type = TaskStoreMaintenanceType::Backup.as_str()
+                            );
+
+                            tasks.push(Task::StoreMaintenance(TaskStoreMaintenance {
+                                maintenance_type: TaskStoreMaintenanceType::Backup,
                                 status: TaskStatus::now(),
                                 shard_index: None,
                             }));
@@ -595,11 +644,27 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                         queue
                             .schedule(Instant::now() + METRIC_ALERTS_INTERVAL, Event::AlertMetrics);
 
-                        let server = server.clone();
-                        tokio::spawn(async move {
-                            if let Some(messages) = server.process_alerts().await {
+                        let tracker = match std::mem::replace(
+                            &mut alert_run,
+                            AlertRun::Idle(AlertTracker::default()),
+                        ) {
+                            AlertRun::Idle(tracker) => Some(tracker),
+                            AlertRun::Running(handle) if handle.is_finished() => {
+                                Some(handle.await.unwrap_or_default())
+                            }
+                            running => {
+                                alert_run = running;
+                                None
+                            }
+                        };
+
+                        if let Some(mut tracker) = tracker {
+                            let server = server.clone();
+                            alert_run = AlertRun::Running(tokio::spawn(async move {
                                 use smtp::reporting::send::MtaReportSend;
 
+                                let (messages, pending) =
+                                    server.evaluate_alerts(&mut tracker).await;
                                 for message in messages {
                                     server
                                         .send_autogenerated(
@@ -611,8 +676,38 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                                         )
                                         .await;
                                 }
+                                pending.deliver(&mut tracker).await;
+                                tracker
+                            }));
+                        } else {
+                            trc::event!(
+                                Telemetry(TelemetryEvent::AlertError),
+                                Details = "Skipped alert evaluation: the previous run is still in progress"
+                            );
+                        }
+                    }
+
+                    #[cfg(feature = "enterprise")]
+                    Event::RepairBlobMirror => {
+                        if let BlobStore::Mirrored(mirror) = server.blob_store() {
+                            queue.schedule(
+                                Instant::now() + mirror.repair_interval(),
+                                Event::RepairBlobMirror,
+                            );
+
+                            if let Some(tasks) = tasks.as_mut() {
+                                trc::event!(
+                                    TaskManager(TaskManagerEvent::TaskQueued),
+                                    Type = TaskStoreMaintenanceType::RepairBlobMirror.as_str()
+                                );
+
+                                tasks.push(Task::StoreMaintenance(TaskStoreMaintenance {
+                                    maintenance_type: TaskStoreMaintenanceType::RepairBlobMirror,
+                                    status: TaskStatus::now(),
+                                    shard_index: None,
+                                }));
                             }
-                        });
+                        }
                     }
 
                     #[cfg(feature = "enterprise")]
@@ -776,6 +871,7 @@ impl Event {
             Event::PurgeAccount => "purgeAccount",
             Event::PurgeDataStore => "purgeDataStore",
             Event::PurgeBlobStore => "purgeBlobStore",
+            Event::Backup => "backup",
             Event::OtelMetrics => "otelMetrics",
             Event::CalculateMetrics => "calculateMetrics",
             Event::TrainSpamClassifier => "trainSpamClassifier",
@@ -790,6 +886,8 @@ impl Event {
             Event::AlertMetrics => "alertMetrics",
             #[cfg(feature = "enterprise")]
             Event::RenewLicense => "renewLicense",
+            #[cfg(feature = "enterprise")]
+            Event::RepairBlobMirror => "repairBlobMirror",
             // SPDX-SnippetEnd
         }
     }
