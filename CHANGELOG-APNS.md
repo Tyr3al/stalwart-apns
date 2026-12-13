@@ -11,6 +11,21 @@ are tagged `-rc.<M>` and marked as a GitHub prerelease.
 
 ## [Unreleased]
 
+## [1.2.4-apns.1] - 2026-12-13
+
+### Changed
+- Rebased onto upstream [v1.2.4](https://github.com/stalwartlabs/stalwart/blob/main/CHANGELOG.md) (from v1.1.1), picking up upstream v1.2.0 to v1.2.4: Exchange protocols (EWS, MAPI, ActiveSync), mail rules, branding, alert channels, messaging gateways and the native Rust FoundationDB client. XAPS works the same as before. The XAPS settings, permissions, menu entries and dashboard cards were re-applied to the regenerated v1.2.4 schema.
+- FoundationDB: upstream's standard binary now includes its native FoundationDB client and no longer needs `libfdb_c`, so the fork's separate `Dockerfile.fdb` is gone. The `ghcr.io/tyr3al/stalwart-apns/stalwart-apns` image is now built from the standard `Dockerfile` and keeps the same name, user, volumes and config path. CI, release binaries and Docker images build with `foundationdb`, upstream's new `exchange` feature and `xaps`.
+- `KV_RATE_LIMIT_XAPS` moved from id 21 to 200, in a new fork-reserved block (200–254), because upstream v1.2.0 claimed 21 for `KV_LOCK_RESOURCE_BOOKING`. Only transient XAPS test-push rate-limit state uses this key, so no persisted data is affected.
+- Upstream v1.2 added an enterprise-only plain `topic` property (ntfy alert channels), which collides with the XAPS `topic` field name. In enterprise builds, the XAPS `topic` field now accepts upstream's `Property::Topic`, the same way `keyId` was handled in 1.1.1-apns.1. The user-facing field name is unchanged.
+- Building now needs Rust 1.98 or later (required by upstream's dependencies).
+- WebUI: requires `Tyr3al/webui-apns` `2.2.0-apns.1` or later (upstream raised the WebUI's `minServerVersion` to 1.2.4).
+
+### Upgrading
+- Upstream v1.2.0 and v1.2.4 introduced new permissions for the default roles (`sysMailRule*`, `sysBlockedSender*`, `sysSafeSender*`, `sysCalendarSettings*`, `sysExchange*`, `sysBranding*`, `sysMessagingGateway*`). After upgrading, either add them manually with the recovery administrator or restart once with `STALWART_UPDATE_ROLE_PERMISSIONS=true`, then remove the variable. See upstream's [default roles on upgraded servers](https://stalw.art/docs/auth/authorization/permissions#default-roles-on-upgraded-servers) note.
+- Upstream v1.2.2: SMTP relay routes using `authUsername`/`authSecret` must have their credentials re-entered in the new `auth` setting, and the spam filter rules should be updated to 3.0.5 or later (`SpamFilterMaintenance` task, `updateRules`).
+- Upstream v1.2.3/v1.2.4: `archiveDeletedItemsFor` is renamed `archiveDeletedEmailsFor`, and the alert property `emailAlert` is renamed `channel`. Stored settings are migrated, but JSON that uses the old names must be updated.
+
 ## [1.1.1-apns.1] - 2026-11-16
 
 ### Changed
