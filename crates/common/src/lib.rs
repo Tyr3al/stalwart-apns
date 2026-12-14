@@ -10,6 +10,7 @@ use crate::auth::{AccessTokenInner, EmailAddress, TokenScope};
 #[cfg(feature = "xaps")]
 use crate::config::mailstore::xaps::XapsConfig;
 use crate::brand::BrandCache;
+use crate::cache::video::VideoTokens;
 use crate::manager::application::WebApplications;
 use crate::network::asn::AsnGeoLookupData;
 use crate::network::memory::MemoryBudget;
@@ -177,6 +178,9 @@ pub const KV_EXCHANGE_SUBMIT: u8 = 25;
 pub const KV_LOCK_EXCHANGE_SUBMIT: u8 = 26;
 pub const KV_LOCK_CONFIG_MIGRATION: u8 = 27;
 pub const KV_RATE_LIMIT_GATEWAY: u8 = 28;
+pub const KV_SCHEDULING: u8 = 29;
+pub const KV_RATE_LIMIT_SCHEDULING: u8 = 30;
+
 // NOTE(xaps-fork): fork-reserved KV prefix block 200-254, clear of upstream's sequential ids
 // (upstream reclaimed both 20 and 21, which this key previously used). Only transient XAPS
 // test-push rate-limit state lives under this prefix, so moving it loses nothing.
@@ -223,6 +227,7 @@ pub struct Data {
     pub exchange_sessions: ExchangeSessions,
 
     pub harvest_tasks: Arc<Semaphore>,
+    pub video_tokens: VideoTokens,
 }
 
 pub struct Caches {

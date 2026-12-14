@@ -11,6 +11,17 @@ are tagged `-rc.<M>` and marked as a GitHub prerelease.
 
 ## [Unreleased]
 
+## [1.3.0-apns.1] - 2026-12-14
+
+### Changed
+- Rebased onto upstream [v1.3.0](https://github.com/stalwartlabs/stalwart/blob/main/CHANGELOG.md) (from v1.2.4), picking up booking pages, meeting polls, video meeting providers, the `tenantTrustedDestinations` setting and the Exchange and calendar fixes. No fork ID had to move: upstream's new ids (events up to 692, permissions up to 731, properties up to 1472, KV prefixes up to 30) all stay clear of the fork-reserved blocks.
+- WebUI: requires `Tyr3al/webui-apns` `2.3.0-apns.1` or later.
+
+### Upgrading
+- Booking pages, meeting polls and video providers need new default-role permissions. As with earlier upstream releases, restart once with `STALWART_UPDATE_ROLE_PERMISSIONS=true` set (for a quadlet install, a temporary drop-in) and remove it afterwards.
+- After the new server is running, use the `UpdateApps` action once so the server downloads the WebUI `2.3.0-apns.1` bundle, because Stalwart caches the application bundle.
+- Upstream removed the OpenID Connect `trustedProvider` directory setting (use `tenantTrustedDestinations`) and the `httpRsvpUrl` calendar setting; RSVP links in invitations sent by earlier versions stop working. None of this touches XAPS.
+
 ## [1.2.4-apns.1] - 2026-12-13
 
 ### Changed
